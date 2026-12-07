@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Studio Film · TikTok 9:16 · V13</title>
+<title>Studio Film · TikTok 9:16 · V13.1 mobile</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;600;800;900&family=Montserrat:wght@600;800;900&family=Oswald:wght@500;700&family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
@@ -182,7 +182,7 @@ details .field { margin-top:12px; margin-bottom:0; }
 <div class="layout">
   <div class="panel">
     <h2>1 · Clés API (pool)</h2>
-    <div class="field"><textarea id="apiKeys" placeholder="Une clé par ligne..."></textarea></div>
+    <div class="field"><textarea id="apiKeys" placeholder="Une clé par ligne (non enregistrée)..."></textarea></div>
     <div class="row">
       <div class="field">
         <label for="concurrency">Parallélisme max</label>
@@ -368,7 +368,7 @@ async function checkPuterAuth() {
     if (signedIn) {
       const user = await puter.auth.getUser();
       state.isPuterConnected = true;
-      statusEl.innerHTML = `<span style="color:var(--ok)">✓ Connecté (${user.username})</span>`;
+      statusEl.textContent = '✓ Connecté (' + user.username + ')'; statusEl.style.color = 'var(--ok)';
       loginBtn.textContent = '✓ Connecté';
       loginBtn.disabled = true;
       loginBtn.style.opacity = '0.5';
@@ -496,7 +496,7 @@ async function testVoice() {
 function parseKeys() {
   const lines = $('apiKeys').value.split('\n').map(l => l.trim()).filter(Boolean);
   const unique = [...new Set(lines)];
-  try { localStorage.setItem('studio_api_keys', unique.join('\n')); } catch (e) {}
+  try { localStorage.removeItem('studio_api_keys'); } catch (e) {}
   return unique.map((key,i) => ({ id:i, key, status:'idle', cooldownUntil:0 }));
 }
 function renderPool() {
@@ -504,7 +504,7 @@ function renderPool() {
   state.keys.forEach(k => {
     const sec = Math.max(0, Math.ceil((k.cooldownUntil - Date.now())/1000));
     const row = document.createElement('div'); row.className = 'key-row ' + k.status;
-    row.innerHTML = `<div style="font-weight:700;color:var(--muted)">#${k.id+1}</div><div style="font-family:var(--font-code);overflow:hidden;text-overflow:ellipsis">${esc(k.key.slice(0,10))}…</div><div class="state">${k.status==='idle'?'Libre':k.status==='busy'?'Occupée':'Cool '+sec+'s'}</div>`;
+    row.innerHTML = `<div style="font-weight:700;color:var(--muted)">#${k.id+1}</div><div style="font-family:var(--font-code);overflow:hidden;text-overflow:ellipsis">••••••••</div><div class="state">${k.status==='idle'?'Libre':k.status==='busy'?'Occupée':'Cool '+sec+'s'}</div>`;
     pool.appendChild(row);
   });
 }
@@ -531,6 +531,7 @@ async function callWithPool(fn, label='appel') {
       if (e.code === 429) { k.status='cooldown'; k.cooldownUntil = Date.now()+state.cooldownMs; log(`${label} : limite de débit, clé #${k.id+1} en pause`, 'warn'); }
       else { k.status='idle'; }
       renderPool();
+      if ([401,402,403].includes(e.code)) throw e;
       await sleep(500*(attempt+1));
     }
   }
@@ -544,13 +545,25 @@ async function mapLimit(items, limit, fn) {
   await Promise.all(workers); return out;
 }
 
+async function boundedFetch(url, options, timeout=45000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(url, {...options, signal:controller.signal});
+    // Include body download in the timeout.
+    const body = await response.text();
+    return {ok:response.ok,status:response.status,text:async()=>body,json:async()=>JSON.parse(body)};
+  } catch(e) {
+    throw new Error(e.name === 'AbortError' ? 'Délai API dépassé' : 'Connexion API impossible (réseau ou CORS)');
+  } finally { clearTimeout(timer); }
+}
 async function textCall(key, messages, maxTokens=10000) {
-  const res = await fetch(`${API_BASE}/chat/completions`, {
+  const res = await boundedFetch(`${API_BASE}/chat/completions`, {
     method:'POST', headers:{ 'Authorization':`Bearer ${key}`, 'Content-Type':'application/json' },
     body: JSON.stringify({ model:TEXT_MODEL, messages, temperature:0.7, max_tokens:maxTokens })
   });
   if (res.status === 429) throw Object.assign(new Error('429'), {code:429});
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) throw Object.assign(new Error(`Agnès : HTTP ${res.status}${res.status===401?' — clé refusée':res.status===403?' — accès refusé':res.status===402?' — crédit insuffisant':''}`),{code:res.status});
   const data = await res.json();
   return data.choices?.[0]?.message?.content || '';
 }
@@ -567,10 +580,11 @@ function preload(src, timeout=60000) {
 async function imageCall(key, prompt, sizeOverride, ratioOverride, modelOverride) {
   const model = modelOverride || state.activeImageModel || $('imgModel').value.trim() || DEFAULT_IMAGE_MODEL;
   const path = $('imgPath').value.trim() || '/images/generations';
+  if (!/^\/images\/[a-zA-Z0-9_-]+$/.test(path)) throw new Error('Endpoint image invalide');
   const size = sizeOverride || $('imgSize').value.trim() || '2K';
   const ratio = ratioOverride || $('imgRatio').value.trim() || '9:16';
   const body = { model, prompt, size, ratio, n: 1, extra_body: { response_format: 'url' } };
-  const res = await fetch(API_BASE + path, {
+  const res = await boundedFetch(API_BASE + path, {
     method:'POST',
     headers:{ 'Authorization':`Bearer ${key}`, 'Content-Type':'application/json' },
     body: JSON.stringify(body)
@@ -772,7 +786,7 @@ async function generatePlanChunk(topic, style, tone, count, opts={}, attempts=3)
       if (!Array.isArray(plan.scenes) || plan.scenes.length === 0) throw new Error('aucune scène');
       return plan;
     } catch (e) {
-      lastErr = e; await sleep(600);
+      lastErr = e; if ([401,402,403].includes(e.code)) throw e; await sleep(600);
     }
   }
   throw lastErr;
@@ -1083,13 +1097,14 @@ function seekScene(i) {
   onTick();
   if (playing) playAudioForScene(i); else stopAllAudio();
 }
-function stepScene(d) { seekScene(currentIdx(state.master.time() - (d < 0 ? 0.6 : 0)) + d); }
+function stepScene(d) { if (!state.master) return; seekScene(currentIdx(state.master.time() - (d < 0 ? 0.6 : 0)) + d); }
 
 function fit() {
   const th = $('theater'); const s = Math.min(th.clientWidth / 1080, th.clientHeight / 1920);
   if (s > 0) $('film').style.transform = `translate(-50%,-50%) scale(${s})`;
 }
-new ResizeObserver(fit).observe($('theater'));
+if (typeof ResizeObserver !== 'undefined') new ResizeObserver(fit).observe($('theater'));
+window.addEventListener('resize', fit);
 function inFS() { return document.fullscreenElement || document.webkitFullscreenElement; }
 async function enterFS() { try { await ($('theater').requestFullscreen ? $('theater').requestFullscreen() : $('theater').webkitRequestFullscreen()); } catch (e) {} }
 function exitFS() { if (inFS()) (document.exitFullscreen ? document.exitFullscreen() : document.webkitExitFullscreen()); }
@@ -1125,10 +1140,10 @@ async function prepareAndPlay(plan, withImages) {
   const theme = THEMES[state.style];
   const nImgs = parseInt($('imgsPerScene').value, 10) || 1;
   state.scenes = plan.scenes.map(normalizeScene);
-  await (document.fonts?.ready || Promise.resolve());
+  await Promise.race([document.fonts?.ready || Promise.resolve(), new Promise(r=>setTimeout(r,2000))]);
 
   setStatus('Chargement des icônes…', 'working');
-  await Promise.all(state.scenes.map(async sc => { sc.iconUrl = await resolveIcon(sc.icone, theme.accent); }));
+  await Promise.all(state.scenes.map(async sc => { sc.iconUrl = withImages ? await Promise.race([resolveIcon(sc.icone, theme.accent),new Promise(r=>setTimeout(()=>r(fallbackIcon(theme.accent)),3500))]) : fallbackIcon(theme.accent); }));
   log('Icônes chargées', 'ok');
 
   if (withImages) {
@@ -1154,7 +1169,7 @@ async function prepareAndPlay(plan, withImages) {
   // VOIX OFF (Génération avec synchronisation de durée)
   if ($('voiceEnabled').checked) {
     const voiceVal = $('voiceSelect').value;
-    if (voiceVal === 'browser' || !state.isPuterConnected) {
+    if (plan === DEMO_PLAN || voiceVal === 'browser' || !state.isPuterConnected) {
       if (voiceVal !== 'browser') log('Puter non connecté → voix du navigateur utilisée.', 'warn');
       state.scenes.forEach(sc => { sc.useBrowserVoice = true; });
     } else {
@@ -1177,6 +1192,7 @@ async function prepareAndPlay(plan, withImages) {
   }
 
   setStatus('Montage du film…', 'working');
+  if (!window.gsap) throw new Error('GSAP non chargé : actualisez la page dans Safari ou Chrome.');
   buildFilm(); restart();
   setStatus('Film prêt · lecture en cours', 'success');
 }
@@ -1191,6 +1207,7 @@ async function generate() {
   state.cooldownMs = parseInt($('cooldownSec').value, 10) * 1000;
   pause(); $('log').innerHTML = ''; renderPool();
   $('generateBtn').disabled = true; $('demoBtn').disabled = true;
+  setStatus('Connexion à Agnès AI…', 'working');
   clearInterval(state.poolTimer); state.poolTimer = setInterval(renderPool, 1000);
   try {
     const plan = await generatePlan(topic, $('style').value, $('tone').value, parseInt($('sceneCount').value, 10));
@@ -1211,7 +1228,8 @@ const DEMO_PLAN = { titre:"L'économie de l'attention", scenes:[
 ]};
 
 async function runDemo() {
-  state.keys = parseKeys(); pause(); $('log').innerHTML = '';
+  state.aborted = false; pause(); $('log').innerHTML = '';
+  setStatus('Préparation de la démo locale…', 'working');
   $('generateBtn').disabled = true; $('demoBtn').disabled = true;
   try { log('Mode démo : fonds animés procéduraux', 'warn'); await prepareAndPlay(DEMO_PLAN, false); }
   catch (e) { log(e.message, 'err'); setStatus('Erreur : ' + e.message, 'error'); }
@@ -1253,8 +1271,7 @@ $('film').className = 't-' + $('style').value;
 $('style').addEventListener('change', () => { if (!state.master) $('film').className = 't-' + $('style').value; });
 
 window.addEventListener('load', () => {
-  const savedKeys = localStorage.getItem('studio_api_keys');
-  if (savedKeys) $('apiKeys').value = savedKeys;
+  try { localStorage.removeItem('studio_api_keys'); } catch {}
   state.keys = parseKeys(); renderPool(); fit();
   checkPuterAuth();
 });
