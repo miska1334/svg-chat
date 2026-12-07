@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Studio Film · TikTok 9:16 · V13.1 mobile</title>
+<title>Studio Film · TikTok 9:16 · V13.2 mobile</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;600;800;900&family=Montserrat:wght@600;800;900&family=Oswald:wght@500;700&family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
@@ -269,7 +269,7 @@ details .field { margin-top:12px; margin-bottom:0; }
       <button id="generateBtn">Générer le film</button>
       <button id="demoBtn" class="secondary">Démo sans API</button>
     </div>
-    <div id="status">Prêt.</div>
+    <div id="status" role="status" aria-live="polite">V13.2 · Initialisation…</div>
     <div class="pool" id="pool"></div>
     <div class="log" id="log"></div>
   </div>
@@ -307,6 +307,10 @@ details .field { margin-top:12px; margin-bottom:0; }
   </div>
 </div>
 
+<script>
+window.addEventListener('error',function(e){if(!e.message)return;var el=document.getElementById('status');if(el)el.textContent='Erreur JavaScript : '+String(e.message).slice(0,200);});
+window.addEventListener('unhandledrejection',function(e){var el=document.getElementById('status');if(el)el.textContent='Erreur : '+String(e.reason && e.reason.message || e.reason).slice(0,200);});
+</script>
 <script>
 /* ============================================================
  *  CONSTANTES
@@ -413,7 +417,7 @@ async function generateAudio(text, voiceVal) {
   if (!window.puter || !state.isPuterConnected || voiceVal === 'browser') return null;
   const [voice, engine] = voiceVal.split('|');
   try {
-    const audio = await puter.ai.txt2speech(text, { voice, engine, language: 'fr-FR' });
+    const audio = await Promise.race([puter.ai.txt2speech(text, { voice, engine, language: 'fr-FR' }),new Promise((_,reject)=>setTimeout(()=>reject(new Error('Délai Puter dépassé')),12000))]);
     audio.preload = 'auto';
     // Attacher au DOM pour compatibilité mobile
     audio.style.display = 'none';
@@ -1022,7 +1026,7 @@ function buildScene(sc, i, N, theme) {
   return { layer, tl };
 }
 
-function buildFilm() {
+function buildGsapFilm() {
   if (state.master) { state.master.kill(); state.master = null; }
   const film = $('film'); film.className = 't-' + state.style;
   const layers = $('layers'); layers.innerHTML = '';
@@ -1047,6 +1051,68 @@ function buildFilm() {
   fit(); onTick();
 }
 
+// Native mobile renderer: no GSAP or icon network dependency.
+function buildNativeFilm() {
+  if (state.master) state.master.kill();
+  state.master = null;
+  const film=$('film'), layers=$('layers');
+  film.className='t-'+state.style; layers.textContent='';
+  state.starts=[]; state.durs=[]; let total=0;
+  const nodes=state.scenes.map((sc,i)=>{
+    state.starts.push(total); state.durs.push(sc.dur); total+=sc.dur;
+    const el=document.createElement('div'); el.className='layer'; el.style.cssText='visibility:hidden;opacity:0;';
+    const bg=document.createElement('div'); bg.className='bg';
+    if(sc.img){const im=document.createElement('div');im.className='bgimg';im.style.backgroundImage='url('+JSON.stringify(sc.img)+')';bg.appendChild(im);}
+    else {for(const cls of ['grid','blob a','blob b']){const d=document.createElement('div');d.className=cls;bg.appendChild(d);}}
+    el.appendChild(bg);const scrim=document.createElement('div');scrim.className='scrim'+(sc.img?'':' noimg');el.appendChild(scrim);
+    const content=document.createElement('div');content.className='content';
+    function add(tag,cls,value,size){if(!value)return;const d=document.createElement(tag);d.className=cls;d.textContent=value;if(size)d.style.fontSize=size+'px';content.appendChild(d);}
+    add('div','kicker',sc.kicker||String(i+1));
+    if(sc.chiffre)add('div','title',sc.chiffre,150);
+    const icon=document.createElement('img');icon.src=sc.iconUrl||fallbackIcon(THEMES[state.style].accent);icon.alt='';icon.style.cssText='width:180px;height:180px;object-fit:contain;';content.appendChild(icon);
+    add('h1','title',sc.titre,Math.min(84,fitSize(sc.titre,900,84,48,3,.6)));
+    add('p','sub',sc.sousTitre,46);
+    if(sc.items)sc.items.forEach(x=>add('p','sub',x,42));
+    if(sc.gauche&&sc.gauche.valeur)add('p','sub',sc.gauche.label+' : '+sc.gauche.valeur,40);
+    if(sc.droite&&sc.droite.valeur)add('p','sub',sc.droite.label+' : '+sc.droite.valeur,40);
+    el.appendChild(content);
+    const caption=document.createElement('div');caption.className='caption';const cap=document.createElement('div');cap.className='capbox';cap.style.fontSize='40px';caption.appendChild(cap);el.appendChild(caption);
+    layers.appendChild(el);return {el,bg,content,cap};
+  });
+  if(!nodes.length)throw new Error('Aucune scène à afficher');
+  state.total=total;
+  let time=0, stopped=true, raf=0, stamp=0, previous=-1;
+  function paint(audio){
+    const idx=currentIdx(time), local=time-state.starts[idx], n=nodes[idx];
+    nodes.forEach((v,j)=>{v.el.style.visibility=j===idx?'visible':'hidden';v.el.style.opacity=j===idx?'1':'0';});
+    n.bg.style.transform='scale('+(1+Math.min(0.12,local*0.012))+')';
+    n.content.style.transform='translateY('+Math.max(0,36-local*90)+'px)';
+    n.content.style.opacity=String(Math.min(1,.35+local*2));
+    const words=state.scenes[idx].dialogue.split(/\s+/);const pos=Math.min(words.length-1,Math.floor(local/Math.max(.15,state.durs[idx]/words.length)));const start=Math.floor(pos/6)*6;n.cap.textContent=words.slice(start,start+6).join(' ');
+    if(idx!==previous){previous=idx;if(audio)playAudioForScene(idx);}
+    onTick();
+  }
+  function frame(now){if(stopped)return;if(!stamp)stamp=now;time=Math.min(total,time+Math.min(.2,(now-stamp)/1000));stamp=now;paint(true);if(time>=total){stopped=true;onEnd();return;}raf=requestAnimationFrame(frame);}
+  const master={
+    time(v){if(v===undefined)return time;time=clamp(v,0,total);paint(false);return this;},
+    progress(){return time/total;},paused(){return stopped;},
+    pause(v){stopped=true;cancelAnimationFrame(raf);stamp=0;if(v!==undefined)this.time(v);return this;},
+    play(){if(!stopped)return this;stopped=false;stamp=0;raf=requestAnimationFrame(frame);return this;},
+    restart(){this.pause(0);previous=currentIdx(0);return this.play();},
+    kill(){this.pause();}
+  };
+  state.master=master;
+  $('hudTitle').textContent=state.plan?.titre||'';
+  $('segs').innerHTML=nodes.map(()=>'<i><b></b></i>').join('');
+  $('sceneNav').textContent='';nodes.forEach((_,i)=>{const b=document.createElement('button');b.textContent=i+1;b.onclick=()=>seekScene(i);$('sceneNav').appendChild(b);});
+  $('tTot').textContent=fmtTime(total);
+  ['playBtn','prevBtn','nextBtn','restartBtn','fsBtn','recBtn','scrub'].forEach(id=>$(id).disabled=false);
+  fit();paint(false);
+}
+function buildFilm(forceNative=false){
+  if(forceNative||!window.gsap){buildNativeFilm();return 'mobile natif';}
+  try{buildGsapFilm();return 'GSAP';}catch(e){log('GSAP : '+errMsg(e)+' — secours mobile','warn');buildNativeFilm();return 'mobile natif';}
+}
 let lastHudIdx = -1, lastScrubVal = -1;
 function currentIdx(time) { let idx = 0; for (let i=0; i<state.starts.length; i++) if (time >= state.starts[i] - .001) idx = i; return idx; }
 function onTick() {
@@ -1137,8 +1203,10 @@ async function recordMode() {
 
 async function prepareAndPlay(plan, withImages) {
   state.plan = plan; state.style = $('style').value;
+  if (!THEMES[state.style]) state.style='cinema';
   const theme = THEMES[state.style];
   const nImgs = parseInt($('imgsPerScene').value, 10) || 1;
+  if(!Array.isArray(plan.scenes)||!plan.scenes.length) throw new Error('Scénario vide');
   state.scenes = plan.scenes.map(normalizeScene);
   await Promise.race([document.fonts?.ready || Promise.resolve(), new Promise(r=>setTimeout(r,2000))]);
 
@@ -1192,9 +1260,8 @@ async function prepareAndPlay(plan, withImages) {
   }
 
   setStatus('Montage du film…', 'working');
-  if (!window.gsap) throw new Error('GSAP non chargé : actualisez la page dans Safari ou Chrome.');
-  buildFilm(); restart();
-  setStatus('Film prêt · lecture en cours', 'success');
+  const engine=buildFilm(plan === DEMO_PLAN); restart();
+  setStatus('V13.2 · Film prêt · '+engine+' · '+fmtTime(state.total), 'success');
 }
 
 async function generate() {
@@ -1275,6 +1342,7 @@ window.addEventListener('load', () => {
   state.keys = parseKeys(); renderPool(); fit();
   checkPuterAuth();
 });
+setStatus('V13.2 · Prêt · Démo native disponible','success');
 </script>
 </body>
 </html>
