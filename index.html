@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Studio Film · TikTok 9:16 · V13.3 export</title>
+<title>Studio Film · TikTok 9:16 · V13.4 export</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;600;800;900&family=Montserrat:wght@600;800;900&family=Oswald:wght@500;700&family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
@@ -186,7 +186,7 @@ details .field { margin-top:12px; margin-bottom:0; }
     <div class="row">
       <div class="field">
         <label for="concurrency">Parallélisme max</label>
-        <select id="concurrency"><option value="3">3</option><option value="5">5</option><option value="10" selected>10</option><option value="20">20</option></select>
+        <select id="concurrency"><option value="1" selected>1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option><option value="10">10</option><option value="20">20</option></select><p class="hint">Une clé suffit. Choisissez 1 pour un premier essai.</p>
       </div>
       <div class="field">
         <label for="cooldownSec">Cooldown (rate limit)</label>
@@ -234,7 +234,7 @@ details .field { margin-top:12px; margin-bottom:0; }
       <div class="field"><label for="tone">Ton</label>
         <select id="tone"><option value="pédagogique">Pédagogique</option><option value="dramatique">Dramatique</option><option value="humoristique">Humoristique</option></select></div>
       <div class="field"><label for="sceneCount">Scènes</label>
-        <select id="sceneCount"><option value="6">6</option><option value="8">8</option><option value="12" selected>12</option></select></div>
+        <select id="sceneCount"><option value="3">3 (test court)</option><option value="6">6</option><option value="8">8</option><option value="12" selected>12</option></select></div>
     </div>
 
     <!-- SECTION PUTER TTS -->
@@ -269,7 +269,7 @@ details .field { margin-top:12px; margin-bottom:0; }
       <button id="generateBtn">Générer le film</button>
       <button id="demoBtn" class="secondary">Démo sans API</button>
     </div>
-    <div id="status" role="status" aria-live="polite">V13.2 · Initialisation…</div>
+    <div id="status" role="status" aria-live="polite">V13.4 · Initialisation…</div>
     <div class="pool" id="pool"></div>
     <div class="log" id="log"></div>
   </div>
@@ -339,7 +339,7 @@ const THEMES = {
 };
 
 const state = {
-  keys:[], aborted:false, concurrency:10, cooldownMs:15000, scenes:[], plan:null, style:'cinema',
+  keys:[], aborted:false, concurrency:1, cooldownMs:15000, scenes:[], plan:null, style:'cinema',
   master:null, starts:[], durs:[], total:0, dragging:false, poolTimer:null,
   activeImageModel: null, activeAudio: null, isPuterConnected: false
 };
@@ -489,9 +489,8 @@ async function testVoice() {
   } else {
     const audio = await generateAudio("Bonjour, ceci est un test de la voix française.", voiceVal);
     if (audio) {
-      audio.play();
-      setStatus("Voix OK", "success");
-      log("Test voix réussi", "ok");
+      try { await audio.play(); setStatus("Voix OK", "success"); log("Test voix : lecture démarrée", "ok"); }
+      catch (e) { audio.controls=true; audio.style.display="block"; audio.style.width="100%"; $("testVoiceBtn").parentElement.after(audio); setStatus("Voix générée : appuyez sur Lecture ci-dessous.", "working"); log("Lecture automatique bloquée : "+errMsg(e), "warn"); }
     } else {
       setStatus("Échec du test de voix", "error");
     }
@@ -539,7 +538,7 @@ async function callWithPool(fn, label='appel') {
       if (e.code === 429) { k.status='cooldown'; k.cooldownUntil = Date.now()+state.cooldownMs; log(`${label} : limite de débit, clé #${k.id+1} en pause`, 'warn'); }
       else { k.status='idle'; }
       renderPool();
-      if ([401,402,403].includes(e.code)) throw e;
+      if (e.code !== 429) throw e; // Ne pas relancer automatiquement une requête potentiellement facturée.
       await sleep(500*(attempt+1));
     }
   }
@@ -602,7 +601,7 @@ async function imageCall(key, prompt, sizeOverride, ratioOverride, modelOverride
     let text = await res.text().catch(() => '');
     let msg = text;
     try { const j = JSON.parse(text); msg = j.error?.message || j.message || text; } catch {}
-    throw new Error(`HTTP ${res.status} — ${msg}`);
+    throw Object.assign(new Error(`HTTP ${res.status} — ${msg}`), {code:res.status});
   }
   const j = await res.json();
   const d = j.data?.[0] || j.images?.[0] || j.output?.[0] || j;
@@ -640,7 +639,6 @@ async function imageCallAuto(key, prompt, sizeOverride, ratioOverride, label='im
       if (/is a chat model|not.*image|not found|invalid model|does not exist|no such model/i.test(m)) {
         continue;
       }
-      if (/timeout|chargement impossible|réseau/i.test(m)) { continue; }
       throw e;
     }
   }
@@ -661,8 +659,8 @@ async function probeModels() {
   for (const model of candidates) {
     try {
       await imageCall(keys[0].key, 'a simple red apple on a white background, product photo', '1K', '1:1', model);
-      working.push(model); log(`✓ ${model}`, 'ok');
-    } catch (e) { log(`✗ ${model} : ${String(e.message).slice(0,80)}`, 'warn'); }
+      working.push(model); log(`✓ ${model}`, 'ok'); break;
+    } catch (e) { log(`✗ ${model} : ${String(e.message).slice(0,80)}`, 'warn'); if (![400,404,422].includes(e.code) || !/is a chat model|not.*image|not found|invalid model|does not exist|no such model/i.test(String(e.message))) break; }
   }
   $('probeBtn').disabled = false;
   if (!working.length) setStatus('Aucun modèle image valide.', 'error');
@@ -785,7 +783,7 @@ function extractJSON(raw) {
   return extractScenesManually(balanced);
 }
 
-async function generatePlanChunk(topic, style, tone, count, opts={}, attempts=3) {
+async function generatePlanChunk(topic, style, tone, count, opts={}, attempts=1) {
   let lastErr;
   for (let i = 0; i < attempts; i++) {
     try {
@@ -815,7 +813,7 @@ async function generatePlan(topic, style, tone, count) {
         if (!titre) titre = chunk.titre;
         allScenes = allScenes.concat(chunk.scenes.slice(0, chunkCount));
       } catch (e) {
-        for (let k = 0; k < chunkCount; k++) allScenes.push({ layout:'hero', titre:'…', dialogue:'…' });
+        throw new Error(`Scénario incomplet (partie ${p+1}/${parts}) : ${errMsg(e)}`);
       }
     }
     return { titre: titre || 'Film', scenes: allScenes };
@@ -1347,7 +1345,8 @@ async function prepareAndPlay(plan, withImages) {
       done++; setStatus(`Images de fond : ${done}/${total}…`, 'working');
     });
     if (firstFail) {
-      log(`Aucune image générée. Message : ${String(firstFail.message).slice(0,300)}`, 'err');
+      const okCount = state.scenes.filter(sc=>sc.img).length;
+      log(`Fonds IA : ${okCount}/${total}. Premier échec : ${String(firstFail.message).slice(0,240)}`, 'warn');
     }
   }
 
@@ -1372,13 +1371,14 @@ async function prepareAndPlay(plan, withImages) {
         }
         done++; setStatus(`Génération des voix (${done}/${total})…`, 'working');
       }
-      log(fails ? `Voix Puter : ${total - fails}/${total} OK, le reste en voix navigateur.` : 'Voix off Puter générées.', fails ? 'warn' : 'ok');
+      const audioCount = state.scenes.filter(sc=>sc.audio).length;
+      log(audioCount < total ? `Voix Puter : ${audioCount}/${total} générées. Les voix navigateur ne seront pas exportées.` : 'Voix off Puter générées.', audioCount < total ? 'warn' : 'ok');
     }
   }
 
   setStatus('Montage du film…', 'working');
   const engine=buildFilm(plan === DEMO_PLAN); restart();
-  setStatus('V13.3 · Film prêt · '+engine+' · '+fmtTime(state.total), 'success');
+  setStatus('V13.4 · Film prêt · '+engine+' · '+fmtTime(state.total), 'success');
 }
 
 async function generate() {
@@ -1387,9 +1387,10 @@ async function generate() {
   const topic = $('topic').value.trim();
   if (!state.keys.length) return setStatus('Clés API manquantes (ou utilisez la démo)', 'error');
   if (!topic) return setStatus('Sujet manquant', 'error');
-  state.concurrency = parseInt($('concurrency').value, 10);
+  state.concurrency = Math.max(1, Math.min(state.keys.length, parseInt($('concurrency').value, 10) || 1));
   state.cooldownMs = parseInt($('cooldownSec').value, 10) * 1000;
   pause(); $('log').innerHTML = ''; renderPool();
+  log(`Parallélisme effectif : ${state.concurrency} (${state.keys.length} clé(s))`);
   $('generateBtn').disabled = true; $('demoBtn').disabled = true;
   setStatus('Connexion à Agnès AI…', 'working');
   clearInterval(state.poolTimer); state.poolTimer = setInterval(renderPool, 1000);
@@ -1459,7 +1460,7 @@ window.addEventListener('load', () => {
   state.keys = parseKeys(); renderPool(); fit();
   checkPuterAuth();
 });
-setStatus('V13.3 · Prêt · Export vidéo disponible','success');
+setStatus('V13.4 · Prêt · Export vidéo disponible','success');
 </script>
 </body>
 </html>
