@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Studio Film · TikTok 9:16 · V13.4 export</title>
+<title>Studio Film · TikTok 9:16 · V13.5 export</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;600;800;900&family=Montserrat:wght@600;800;900&family=Oswald:wght@500;700&family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
@@ -104,6 +104,11 @@ details .field { margin-top:12px; margin-bottom:0; }
 .grid { position:absolute; inset:-100px; background-image:linear-gradient(rgba(128,128,128,.10) 2px,transparent 2px),linear-gradient(90deg,rgba(128,128,128,.10) 2px,transparent 2px); background-size:108px 108px; -webkit-mask-image:radial-gradient(circle at 50% 45%,#000 10%,transparent 70%); mask-image:radial-gradient(circle at 50% 45%,#000 10%,transparent 70%); }
 .scrim { position:absolute; inset:0; background:linear-gradient(180deg,rgba(var(--scrim),.52) 0%,rgba(var(--scrim),.64) 38%,rgba(var(--scrim),.90) 100%); }
 .scrim.noimg { opacity:.45; }
+.layer.visual .scrim:not(.noimg) { background:linear-gradient(180deg,rgba(0,0,0,.12),transparent 25%,transparent 65%,rgba(0,0,0,.48)); }
+.layer.visual .content, .layer.visual .particles, .layer.visual .blob, .layer.visual .pip { display:none; }
+.layer.visual .caption { left:75px; right:135px; bottom:310px; }
+.layer.visual .capbox { font-size:48px !important; background:rgba(0,0,0,.68); padding:14px 22px; border:0; border-radius:14px; }
+#film.visual-film #hud { display:none; }
 .vignette { position:absolute; inset:0; background:radial-gradient(ellipse at 50% 50%,transparent 55%,rgba(0,0,0,.32) 100%); pointer-events:none; }
 .particles { position:absolute; inset:0; pointer-events:none; }
 .p { position:absolute; border-radius:50%; background:var(--accent); }
@@ -218,6 +223,7 @@ details .field { margin-top:12px; margin-bottom:0; }
     </details>
 
     <h2 style="margin-top:20px;">2 · Sujet du film</h2>
+    <div class="field"><label for="filmMode">Type de rendu</label><select id="filmMode"><option value="visual" selected>Film narratif · images plein écran</option><option value="graphic">Motion design · textes et icônes</option></select></div>
     <div class="field"><textarea id="topic" placeholder="Ex : Comment fonctionne l'économie de l'attention ?"></textarea></div>
     <div class="row-3">
       <div class="field"><label for="style">Style visuel</label>
@@ -269,7 +275,7 @@ details .field { margin-top:12px; margin-bottom:0; }
       <button id="generateBtn">Générer le film</button>
       <button id="demoBtn" class="secondary">Démo sans API</button>
     </div>
-    <div id="status" role="status" aria-live="polite">V13.4 · Initialisation…</div>
+    <div id="status" role="status" aria-live="polite">V13.5 · Initialisation…</div>
     <div class="pool" id="pool"></div>
     <div class="log" id="log"></div>
   </div>
@@ -307,6 +313,7 @@ details .field { margin-top:12px; margin-bottom:0; }
       <div id="exportResult"></div>
     </div>
     <div class="scene-nav" id="sceneNav"></div>
+    <div id="mediaReport" aria-live="polite"></div>
     <p class="hint">Raccourcis : Espace = lecture/pause · F = plein écran · ← → = scène · R = relancer · Échap = quitter</p>
   </div>
 </div>
@@ -590,12 +597,12 @@ async function imageCall(key, prompt, sizeOverride, ratioOverride, modelOverride
   if (!/^\/images\/[a-zA-Z0-9_-]+$/.test(path)) throw new Error('Endpoint image invalide');
   const size = sizeOverride || $('imgSize').value.trim() || '2K';
   const ratio = ratioOverride || $('imgRatio').value.trim() || '9:16';
-  const body = { model, prompt, size, ratio, n: 1, extra_body: { response_format: 'url' } };
+  const body = { model, prompt, size, ratio, n: 1, return_base64:true, extra_body: { ratio, response_format: 'b64_json' } };
   const res = await boundedFetch(API_BASE + path, {
     method:'POST',
     headers:{ 'Authorization':`Bearer ${key}`, 'Content-Type':'application/json' },
     body: JSON.stringify(body)
-  });
+  }, 120000);
   if (res.status === 429) throw Object.assign(new Error('429'), {code:429});
   if (!res.ok) { 
     let text = await res.text().catch(() => '');
@@ -605,9 +612,14 @@ async function imageCall(key, prompt, sizeOverride, ratioOverride, modelOverride
   }
   const j = await res.json();
   const d = j.data?.[0] || j.images?.[0] || j.output?.[0] || j;
-  const src = (typeof d === 'string' ? d : null) || d.url || d.image_url || (d.b64_json ? 'data:image/png;base64,' + d.b64_json : null);
-  if (!src) throw new Error('réponse image inattendue');
+  const raw = typeof d.b64_json === 'string' ? d.b64_json.trim() : '';
+  const src = (raw ? (raw.startsWith('data:image/') ? raw : 'data:image/'+(raw.startsWith('/9j/')?'jpeg':raw.startsWith('UklGR')?'webp':'png')+';base64,'+raw) : null) || (typeof d === 'string' ? d : null) || d.url || d.image_url;
+  if (typeof src !== 'string' || !/^(data:image\/|https:\/\/)/i.test(src)) throw new Error('réponse image inattendue');
   await preload(src);
+  try {
+    await exportImage(src);
+    log('Image compatible export', 'ok');
+  } catch(e) { log('Image visible mais non exportable : import local disponible après montage.', 'warn'); }
   return src;
 }
 
@@ -703,7 +715,7 @@ RÈGLES ABSOLUES (JSON strict) :
 - Termine TOUJOURS le JSON par un } fermant.
 
 RÈGLES DE CONTENU :
-- Varie les layouts. Scène 1 = accroche (hero). Layouts : "hero", "chiffre", "citation", "liste", "versus", "icone".
+- ${$('filmMode').value === 'visual' ? 'Film narratif visuel : toutes les scènes utilisent hero. Chaque image doit montrer une action ou un moment distinct, personnages fictifs et décor cohérents, plans variés, narration qui progresse. Aucun texte dans les images. Titre court pour repérer les scènes, pas de listes ni de chiffres décoratifs.' : 'Varie les layouts. Scène 1 = accroche (hero). Layouts : hero, chiffre, citation, liste, versus, icone.'}
 - "titre" : 2 à 6 mots. "sousTitre" : max 14 mots. "kicker" : 1 à 3 mots.
 - "chiffre" : court (ex "42 %"), UNIQUEMENT des chiffres exacts, sinon autre layout.
 - "liste" : "items" = 3 éléments MAXIMUM de 2 à 7 mots (ne jamais dépasser 3).
@@ -891,7 +903,7 @@ function parseNumber(str) {
 
 function buildImagePrompt(basePrompt, theme, kind) {
   const base = (basePrompt || '').replace(/\s+/g, ' ').trim();
-  const suffix = kind === 'accent' ? 'Square, close-up detail, no text, no faces.' : 'Vertical 9:16, wide shot, no text, no faces.';
+  const suffix = kind === 'accent' ? 'Square, close-up detail, no text.' : 'Vertical 9:16, cinematic composition, clearly visible subject, fictional faces allowed, no text, no watermark.';
   return `${theme.promptPrefix}. ${base}. ${suffix}`;
 }
 
@@ -909,7 +921,7 @@ function applySceneTransition(tl, layer, i) {
 }
 
 function buildScene(sc, i, N, theme) {
-  const layer = document.createElement('div'); layer.className = 'layer'; layer.style.zIndex = i + 1;
+  const layer = document.createElement('div'); layer.className = 'layer'+(sc.visual&&sc.img?' visual':''); layer.style.zIndex = i + 1;
   const dur = sc.dur, hasImg = !!sc.img;
   const tSize = (txt, max, min, lines, width=900) => fitSize(txt, width, max, min, lines, theme.cw);
   const kick = `<div class="kicker">${esc(sc.kicker || String(i+1).padStart(2,'0') + ' / ' + String(N).padStart(2,'0'))}</div>`;
@@ -1030,7 +1042,7 @@ function buildScene(sc, i, N, theme) {
 
 function buildGsapFilm() {
   if (state.master) { state.master.kill(); state.master = null; }
-  const film = $('film'); film.className = 't-' + state.style;
+  const film = $('film'); film.className = 't-' + state.style+(state.scenes.some(sc=>sc.visual&&sc.img)?' visual-film':'');
   const layers = $('layers'); layers.innerHTML = '';
   const theme = THEMES[state.style]; const N = state.scenes.length;
   let t = 0; state.starts = []; state.durs = [];
@@ -1058,11 +1070,11 @@ function buildNativeFilm() {
   if (state.master) state.master.kill();
   state.master = null;
   const film=$('film'), layers=$('layers');
-  film.className='t-'+state.style; layers.textContent='';
+  film.className='t-'+state.style+(state.scenes.some(sc=>sc.visual&&sc.img)?' visual-film':''); layers.textContent='';
   state.starts=[]; state.durs=[]; let total=0;
   const nodes=state.scenes.map((sc,i)=>{
     state.starts.push(total); state.durs.push(sc.dur); total+=sc.dur;
-    const el=document.createElement('div'); el.className='layer'; el.style.cssText='visibility:hidden;opacity:0;';
+    const el=document.createElement('div'); el.className='layer'+(sc.visual&&sc.img?' visual':''); el.style.cssText='visibility:hidden;opacity:0;';
     const bg=document.createElement('div'); bg.className='bg';
     if(sc.img){const im=document.createElement('div');im.className='bgimg';im.style.backgroundImage='url('+JSON.stringify(sc.img)+')';bg.appendChild(im);}
     else {for(const cls of ['grid','blob a','blob b']){const d=document.createElement('div');d.className=cls;bg.appendChild(d);}}
@@ -1120,6 +1132,8 @@ function currentIdx(time) { let idx = 0; for (let i=0; i<state.starts.length; i+
 function onTick() {
   const m = state.master; if (!m) return;
   const time = m.time(); const idx = currentIdx(time);
+  const sc=state.scenes[idx];
+  if(sc?.visual&&sc.img){const cap=$('layers').children[idx]?.querySelector('.capbox');const words=sc.dialogue.split(/\s+/).filter(Boolean);const pos=Math.min(words.length-1,Math.floor(Math.max(0,time-state.starts[idx])/Math.max(.15,sc.dur/words.length)));const start=Math.max(0,Math.floor(pos/5)*5);const caption=words.slice(start,start+5).join(' ');if(cap&&cap.textContent!==caption)cap.textContent=caption;}
   const bars = $('segs').querySelectorAll('b');
   for (let i = 0; i < bars.length; i++) {
     bars[i].style.transform = `scaleX(${clamp((time - state.starts[i]) / state.durs[i], 0, 1)})`;
@@ -1213,7 +1227,7 @@ function drawExportFrame(ctx,W,H,sc,assets,t,dur,palette){
   const w=720,h=1280,accent=palette.accent;
   const g=ctx.createLinearGradient(0,0,w,h);g.addColorStop(0,palette.bg1);g.addColorStop(1,palette.bg2);ctx.fillStyle=g;ctx.fillRect(0,0,w,h);
   function cover(im,x,y,ww,hh,zoom=1){if(!im)return;const k=Math.max(ww/im.width,hh/im.height)*zoom;const iw=im.width*k,ih=im.height*k;ctx.save();ctx.beginPath();ctx.rect(x,y,ww,hh);ctx.clip();ctx.drawImage(im,x+(ww-iw)/2,y+(hh-ih)/2,iw,ih);ctx.restore();}
-  if(assets.bg){cover(assets.bg,0,0,w,h,1+.07*t/dur);ctx.fillStyle='rgba(0,0,0,.54)';ctx.fillRect(0,0,w,h);}
+  if(assets.bg){cover(assets.bg,0,0,w,h,1+.07*t/dur);ctx.fillStyle=sc.visual?'rgba(0,0,0,.08)':'rgba(0,0,0,.54)';ctx.fillRect(0,0,w,h);}
   else {ctx.strokeStyle=palette.fg;ctx.globalAlpha=.07;for(let x=0;x<w;x+=64){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}for(let y=0;y<h;y+=64){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke();}ctx.globalAlpha=1;
     const glow=ctx.createRadialGradient(420+70*Math.sin(t*.3),520,0,420,520,520);glow.addColorStop(0,accent+'55');glow.addColorStop(1,accent+'00');ctx.fillStyle=glow;ctx.fillRect(0,0,w,h);}
   ctx.textAlign='center';ctx.textBaseline='middle';ctx.fillStyle=assets.bg?'#ffffff':palette.fg;
@@ -1223,6 +1237,7 @@ function drawExportFrame(ctx,W,H,sc,assets,t,dur,palette){
     ctx.fillStyle=color;for(const line of ls){ctx.fillText(line,360,y,maxWidth);y+=size*1.17;}return y;
   }
   const fg=assets.bg?'#ffffff':palette.fg;
+  if(!(sc.visual&&assets.bg)){
   ctx.globalAlpha=Math.min(1,.35+t*3);let y=250+Math.max(0,24-t*80);
   y=textBlock(sc.kicker||'SCÈNE '+sc.id,y,26,accent,'700',610,1)+35;
   if(sc.chiffre)y=textBlock(sc.chiffre,y+28,110,accent,'900',610,1)+25;
@@ -1232,11 +1247,23 @@ function drawExportFrame(ctx,W,H,sc,assets,t,dur,palette){
   for(const item of sc.items||[])y=textBlock('• '+item,y,29,fg,'600',610,2)+9;
   for(const side of [sc.gauche,sc.droite])if(side&&side.valeur)y=textBlock(side.label+' : '+side.valeur,y,30,fg,'700',610,2)+10;
   if(assets.insert&&y<800){cover(assets.insert,260,y,200,150); }
+  }
   ctx.globalAlpha=1;
   const words=sc.dialogue.split(/\s+/).filter(Boolean);const pos=Math.min(words.length-1,Math.floor(t/Math.max(.15,dur/words.length)));const start=Math.max(0,Math.floor(pos/6)*6);
   ctx.font='700 31px Arial,sans-serif';const lines=exportLines(ctx,words.slice(start,start+6).join(' '),560);
-  const bh=lines.length*39+28;ctx.fillStyle='rgba(0,0,0,.85)';ctx.fillRect(55,1030-bh/2,610,bh);ctx.fillStyle='#fff';lines.forEach((line,i)=>ctx.fillText(line,360,1030-bh/2+14+19+i*39,560));
+  const bh=lines.length*39+28,cy=sc.visual?985:1030;ctx.fillStyle='rgba(0,0,0,.76)';ctx.fillRect(55,cy-bh/2,610,bh);ctx.fillStyle='#fff';lines.forEach((line,i)=>ctx.fillText(line,360,cy-bh/2+14+19+i*39,560));
   ctx.restore();
+}
+function showImageRepair(sc,field){
+  const root=$('mediaReport'),id='repair-'+sc.id+'-'+field;
+  if(document.getElementById(id))return;
+  const row=document.createElement('div');row.id=id;row.style.cssText='padding:10px;border:1px solid var(--warn);margin:8px 0';
+  const p=document.createElement('p');p.textContent='Réparer les images · scène '+sc.id+' · '+(field==='img'?'fond':'insert');row.appendChild(p);
+  if(/^https:\/\//i.test(sc[field])){const a=document.createElement('a');a.href=sc[field];a.target='_blank';a.rel='noopener noreferrer';a.textContent='Ouvrir l’image puis l’enregistrer sur votre appareil';a.style.color='var(--ok)';row.appendChild(a);}
+  const label=document.createElement('label');label.textContent='Importer l’image enregistrée (PNG/JPG/WebP)';row.appendChild(label);
+  const input=document.createElement('input');input.type='file';input.accept='image/png,image/jpeg,image/webp';row.appendChild(input);
+  input.onchange=async()=>{const file=input.files?.[0];if(!file)return;const url=URL.createObjectURL(file);try{await exportImage(url);if(!state.scenes.includes(sc)){URL.revokeObjectURL(url);return;}pause();stopAllAudio();sc[field]=url;buildFilm(state.plan===DEMO_PLAN);state.master.pause(0);onTick();row.remove();$('exportStatus').textContent='Image réparée. Relancez Exporter la vidéo.';}catch(e){URL.revokeObjectURL(url);p.textContent='Image invalide : choisissez un PNG, JPG ou WebP.';}};
+  root.appendChild(row);
 }
 async function exportVideo(){
   if(exportJob||!state.master||!state.scenes.length)return;
@@ -1259,8 +1286,13 @@ async function exportVideo(){
     const assets=[];
     for(const sc of scenes){
       if(job.cancelled)throw new Error('Export annulé');
-      // Required backgrounds must be exportable; do not silently discard them.
-      assets.push({bg:await exportImage(sc.img),insert:await exportImage(sc.imgAccent),icon:await exportImage(sc.iconUrl).catch(()=>null)});
+      const asset={};
+      for(const [key,field] of [['bg','img'],['insert','imgAccent']]){
+        try { asset[key]=await exportImage(sc[field]); }
+        catch(e){ showImageRepair(sc,field); throw new Error('Scène '+sc.id+' : image '+(field==='img'?'de fond':'insert')+' bloquée. Voir « Réparer les images » sous le film. Aucun nouveau crédit nécessaire.'); }
+      }
+      asset.icon=await exportImage(sc.iconUrl).catch(()=>null);
+      assets.push(asset);
     }
     const filmStyle=getComputedStyle($('film'));const palette={bg1:filmStyle.getPropertyValue('--bg1').trim()||'#0a0a0c',bg2:filmStyle.getPropertyValue('--bg2').trim()||'#1d1f2b',fg:filmStyle.getPropertyValue('--fg').trim()||'#ffffff',accent:THEMES[state.style].accent};
     const canvas=document.createElement('canvas');canvas.width=720;canvas.height=1280;const c=canvas.getContext('2d',{alpha:false});
@@ -1322,7 +1354,9 @@ async function prepareAndPlay(plan, withImages) {
   const theme = THEMES[state.style];
   const nImgs = parseInt($('imgsPerScene').value, 10) || 1;
   if(!Array.isArray(plan.scenes)||!plan.scenes.length) throw new Error('Scénario vide');
+  $('mediaReport').textContent='';
   state.scenes = plan.scenes.map(normalizeScene);
+  state.scenes.forEach(sc=>sc.visual=plan!==DEMO_PLAN&&$('filmMode').value==='visual');
   await Promise.race([document.fonts?.ready || Promise.resolve(), new Promise(r=>setTimeout(r,2000))]);
 
   setStatus('Chargement des icônes…', 'working');
@@ -1378,7 +1412,8 @@ async function prepareAndPlay(plan, withImages) {
 
   setStatus('Montage du film…', 'working');
   const engine=buildFilm(plan === DEMO_PLAN); restart();
-  setStatus('V13.4 · Film prêt · '+engine+' · '+fmtTime(state.total), 'success');
+  const imgs=state.scenes.filter(sc=>sc.img).length, voices=state.scenes.filter(sc=>sc.audio).length;
+  setStatus('V13.5 · '+engine+' · '+fmtTime(state.total)+' · Images IA '+imgs+'/'+state.scenes.length+' · Voix exportables '+voices+'/'+state.scenes.length, (withImages&&imgs<state.scenes.length)||($('voiceEnabled').checked&&plan!==DEMO_PLAN&&voices<state.scenes.length)?'working':'success');
 }
 
 async function generate() {
@@ -1448,7 +1483,7 @@ document.addEventListener('keydown', (e) => {
   else if (e.key.toLowerCase() === 'f') inFS() ? exitFS() : enterFS();
   else if (e.key.toLowerCase() === 'r') restart();
 });
-['imgModel','imgPath','imgSize','imgRatio','useImages','imgsPerScene','style','tone','sceneCount','concurrency','cooldownSec','voiceSelect'].forEach(id => {
+['filmMode','imgModel','imgPath','imgSize','imgRatio','useImages','imgsPerScene','style','tone','sceneCount','concurrency','cooldownSec','voiceSelect'].forEach(id => {
   try { const v = localStorage.getItem('studio13_' + id); if (v !== null) $(id).value = v; } catch {}
   $(id).addEventListener('change', () => { try { localStorage.setItem('studio13_' + id, $(id).value); } catch {} });
 });
@@ -1460,7 +1495,7 @@ window.addEventListener('load', () => {
   state.keys = parseKeys(); renderPool(); fit();
   checkPuterAuth();
 });
-setStatus('V13.4 · Prêt · Export vidéo disponible','success');
+setStatus('V13.5 · Prêt · Export vidéo disponible','success');
 </script>
 </body>
 </html>
